@@ -1,11 +1,13 @@
 locals {
-  auth_origin = trimsuffix(trimspace(var.pass23_auth_origin), "/")
+  auth_origin       = trimsuffix(trimspace(var.pass23_auth_origin), "/")
+  has_custom_domain = var.cognito_custom_domain != null ? length(trimspace(var.cognito_custom_domain)) > 0 : false
+  has_domain_prefix = var.cognito_domain_prefix != null ? length(trimspace(var.cognito_domain_prefix)) > 0 : false
 
   cognito_callback_uri = (
-    var.cognito_custom_domain != null && length(trimspace(var.cognito_custom_domain)) > 0
+    local.has_custom_domain
     ? "https://${trimsuffix(trimprefix(trimspace(var.cognito_custom_domain), "https://"), "/")}/oauth2/idpresponse"
     : (
-      var.cognito_domain_prefix != null && length(trimspace(var.cognito_domain_prefix)) > 0
+      local.has_domain_prefix
       ? "https://${trimspace(var.cognito_domain_prefix)}.auth.${var.aws_region}.amazoncognito.com/oauth2/idpresponse"
       : null
     )

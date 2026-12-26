@@ -217,7 +217,7 @@ resource "aws_ecs_task_definition" "site_guard" {
 
   lifecycle {
     precondition {
-      condition     = !var.enable_proxy_container || (var.proxy_image != null && length(trimspace(var.proxy_image)) > 0)
+      condition     = !var.enable_proxy_container ? true : (var.proxy_image != null ? length(trimspace(var.proxy_image)) > 0 : false)
       error_message = "proxy_image must be provided when enable_proxy_container = true."
     }
   }
@@ -233,7 +233,7 @@ resource "aws_security_group" "site_guard" {
 
   lifecycle {
     precondition {
-      condition     = var.vpc_id != null && length(trimspace(var.vpc_id)) > 0
+      condition     = var.vpc_id != null ? length(trimspace(var.vpc_id)) > 0 : false
       error_message = "vpc_id must be provided when create_ecs_service = true."
     }
   }
@@ -314,7 +314,7 @@ resource "aws_ecs_service" "site_guard" {
 
   lifecycle {
     precondition {
-      condition     = var.cluster_arn != null && length(trimspace(var.cluster_arn)) > 0 && length(var.subnet_ids) > 0
+      condition     = (var.cluster_arn != null ? length(trimspace(var.cluster_arn)) > 0 : false) && length(var.subnet_ids) > 0
       error_message = "cluster_arn and at least one subnet_id must be provided when create_ecs_service = true."
     }
   }
