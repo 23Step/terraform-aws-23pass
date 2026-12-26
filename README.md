@@ -95,6 +95,12 @@ module "site_guard_ecs" {
 - [`examples/cognito-oidc-only`](examples/cognito-oidc-only) — Minimal Cognito User Pool OIDC IdP + App Client
 - [`examples/site-guard-ecs-only`](examples/site-guard-ecs-only) — Minimal ECS Fargate `23pass-authd` sidecar + ALB service
 
+## Testing & CI Security
+
+- **Fork-safe zero-secret CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**: Runs on `push` and `pull_request` (never `pull_request_target`) with `permissions: { contents: read }`, `persist-credentials: false`, and zero AWS credentials. Executes `terraform fmt`/`validate`/`test`, `tofu validate`/`test` (inline `mock_provider` tests in [`tests/`](tests/)), `tflint`, and a real zero-secret LocalStack + `23pass-authd` runtime E2E (`e2e-localstack-and-authd`) that applies `modules/site-guard-ecs` against `localstack/localstack:4.0`, verifies zero drift and teardown, and boots `ghcr.io/23step/23pass-authd:latest` (`--read-only`) using the rendered `authd_container_definition_json`.
+- **Maintainer-only live sandbox E2E ([`.github/workflows/e2e-live.yml`](.github/workflows/e2e-live.yml))**: `workflow_dispatch`-only with strict `choice` inputs, guarded by `github.repository_owner == '23Step' && github.ref == 'refs/heads/main'` and isolated to the protected `e2e-sandbox` GitHub Environment using keyless AWS OIDC (`id-token: write` scoped strictly to the job). Applies ephemeral `e2e-<run_id>` resources, asserts zero drift, and guarantees teardown in `if: always()`.
+- **Supply-chain hardening**: Every GitHub Action across all workflows is pinned to an immutable full 40-character commit SHA.
+
 ## Official 23Step Terraform & OpenTofu Modules
 
 | Repository | Registry Source | Site Guard (Route Guard) | 3FA Login & Enterprise SSO |

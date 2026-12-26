@@ -1,0 +1,162 @@
+name: Live Sandbox E2E (Maintainer Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "E2E suite to apply and destroy against the AWS sandbox account"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - site-guard-ecs
+          - cognito-oidc
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-live-aws
+  cancel-in-progress: false
+
+jobs:
+  e2e-live:
+    name: AWS Live Sandbox E2E
+    if: github.repository_owner == '23Step' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: e2e-sandbox
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check e2e-sandbox OIDC configuration
+        id: check
+        env:
+          AWS_E2E_ROLE_ARN: ${{ vars.AWS_E2E_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AWS_E2E_ROLE_ARN}" ]]; then
+            {
+              echo "## AWS Live Sandbox E2E — Setup Required"
+              echo ""
+              echo "Skipping live apply cleanly because the \`e2e-sandbox\` GitHub Environment is missing:"
+              echo "- \`var: AWS_E2E_ROLE_ARN\` (IAM Role ARN trusting GitHub OIDC for \`repo:23Step/terraform-aws-23pass:environment:e2e-sandbox\`)"
+              echo ""
+              echo "Configure this under **Settings -> Environments -> e2e-sandbox** (protected to \`main\` / maintainers only) and re-run."
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Configure AWS Credentials (Keyless OIDC)
+        if: steps.check.outputs.configured == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_E2E_ROLE_ARN }}
+          aws-region: ap-southeast-2
+
+      - name: Setup Terraform
+        if: steps.check.outputs.configured == 'true'
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - name: Prepare ephemeral sandbox workspace
+        if: steps.check.outputs.configured == 'true'
+        env:
+          RUN_ID: ${{ github.run_id }}
+          E2E_SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          REPO_DIR="$(pwd)"
+          WORK_DIR="/tmp/e2e-aws-${RUN_ID}"
+          mkdir -p "${WORK_DIR}"
+
+          ENABLE_ECS="false"
+          ENABLE_COGNITO="false"
+          if [[ "${E2E_SUITE}" == "all" || "${E2E_SUITE}" == "site-guard-ecs" ]]; then
+            ENABLE_ECS="true"
+          fi
+          if [[ "${E2E_SUITE}" == "all" || "${E2E_SUITE}" == "cognito-oidc" ]]; then
+            ENABLE_COGNITO="true"
+          fi
+
+          cat > "${WORK_DIR}/main.tf" <<EOF
+          terraform {
+            required_version = ">= 1.6.0"
+            required_providers {
+              aws = {
+                source  = "hashicorp/aws"
+                version = ">= 5.50.0, < 7.0.0"
+              }
+            }
+          }
+
+          provider "aws" {
+            region = "ap-southeast-2"
+          }
+
+          resource "aws_cognito_user_pool" "e2e" {
+            count = ${ENABLE_COGNITO} ? 1 : 0
+            name  = "e2e-${RUN_ID}-23pass-pool"
+          }
+
+          module "cognito_oidc" {
+            source = "${REPO_DIR}/modules/cognito-oidc"
+            count  = ${ENABLE_COGNITO} ? 1 : 0
+
+            user_pool_id              = aws_cognito_user_pool.e2e[0].id
+            aws_region                = "ap-southeast-2"
+            pass23_oidc_client_id     = "e2e_client_${RUN_ID}"
+            pass23_oidc_client_secret = "e2e_secret_${RUN_ID}"
+            create_user_pool_client   = true
+            client_callback_urls      = ["https://example.com/callback"]
+          }
+
+          module "site_guard_ecs" {
+            source = "${REPO_DIR}/modules/site-guard-ecs"
+            count  = ${ENABLE_ECS} ? 1 : 0
+
+            name                           = "e2e-${RUN_ID}-23pass"
+            aws_region                     = "ap-southeast-2"
+            pass23_site_key                = "pk_test_e2e_${RUN_ID}"
+            pass23_secret_key              = "sk_test_e2e_${RUN_ID}"
+            secret_recovery_window_in_days = 0
+            tags = {
+              Environment = "e2e-sandbox"
+              RunId       = "${RUN_ID}"
+            }
+          }
+          EOF
+
+      - name: Apply ephemeral resources & verify zero drift
+        if: steps.check.outputs.configured == 'true'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd "/tmp/e2e-aws-${RUN_ID}"
+          terraform init -input=false
+          terraform apply -auto-approve -input=false
+          terraform plan -detailed-exitcode -input=false
+
+      - name: Destroy ephemeral sandbox resources
+        if: always() && steps.check.outputs.configured == 'true'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/e2e-aws-${RUN_ID}"
+          if [[ -d "${WORK_DIR}" && -f "${WORK_DIR}/main.tf" ]]; then
+            cd "${WORK_DIR}"
+            terraform destroy -auto-approve -input=false
+          fi
